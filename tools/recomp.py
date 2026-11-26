@@ -559,20 +559,20 @@ class Recompiler:
             # owner of exception landing targets: the runtime longjmps back into this frame and the landing code runs as
             # a tail call of it (frame matched by owner + EBP, see rt_eh_land)
             lands = sorted(t for t, (o, k) in self.eh.landings.items() if o == f)
-            lines += ['static void %s_%x_b(CPU* c);' % (self.prefix, f),
-                      'void %s_%x(CPU* c) {' % (self.prefix, f),
+            lines += ['static void %s_%x_b(CPU* __restrict c);' % (self.prefix, f),
+                      'void %s_%x(CPU* __restrict c) {' % (self.prefix, f),
                       '  RtEhFrame fr_; rt_eh_enter(c, &fr_, 0x%xu);' % f,
                       '  if (!_setjmp(fr_.jb)) %s_%x_b(c);' % (self.prefix, f),
                       '  else switch (rt_eh_target(&fr_)) {']
             lines += ['    case 0x%xu: %s_%x(c); break;' % (t, self.prefix, t) for t in lands]
             lines += ['    default: rt_fault(c, rt_eh_target(&fr_), "bad exception landing"); }',
                       '  rt_eh_leave(&fr_);', '}',
-                      'static void %s_%x_b(CPU* c) {' % (self.prefix, f), '  FLAGS_DECL;']
+                      'static void %s_%x_b(CPU* __restrict c) {' % (self.prefix, f), '  FLAGS_DECL;']
         else:
-            lines = ['void %s_%x(CPU* c) {' % (self.prefix, f), '  FLAGS_DECL;']
+            lines = ['void %s_%x(CPU* __restrict c) {' % (self.prefix, f), '  FLAGS_DECL;']
         addrs = sorted(body)
         if not addrs:   # start address does not decode (data reached through a relocation, e.g. .rdata merged into .text)
-            return ['void %s_%x(CPU* c) {' % (self.prefix, f), '  UNIMPL(c, 0x%xu, "not code"); return;' % f, '}']
+            return ['void %s_%x(CPU* __restrict c) {' % (self.prefix, f), '  UNIMPL(c, 0x%xu, "not code"); return;' % f, '}']
         if addrs[0] != f: lines.append('  goto L_%x;' % f)
         for k, a in enumerate(addrs):
             i = body[a]
@@ -617,7 +617,7 @@ def main():
     rc.discover()
     os.makedirs(a.outdir, exist_ok=True)
     funcs = sorted(rc.funcs)
-    decls = ['#pragma once', '#include "rt.h"'] + ['void %s_%x(CPU* c);' % (a.prefix, f) for f in funcs]
+    decls = ['#pragma once', '#include "rt.h"'] + ['void %s_%x(CPU* __restrict c);' % (a.prefix, f) for f in funcs]
     def put(name, text, mode='w'):   # keep unchanged files untouched so make only rebuilds what changed
         path = os.path.join(a.outdir, name)
         if os.path.exists(path):

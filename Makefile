@@ -5,7 +5,17 @@ ifeq ($(shell uname -m),aarch64)
 ARM_FLAGS ?= -march=armv8.2-a+rcpc
 override CC := $(CC) -fsigned-char $(ARM_FLAGS)
 endif
-CFLAGS ?= -O1 -g -w -fwrapv -fno-strict-aliasing -Iruntime -Iruntime/khr -Isettings -Iout/physxloader
+# v1.3 (26-deepseek): fixed guest arena for desktop builds. `make FIXED_ARENA=0x100000000` makes M a compile-time
+# constant: measured -8.9% text / -8.5% host instructions in out/exe (together with __restrict from recomp.py). The
+# 4 GiB range must be free; runtime/rt.c maps exactly there and aborts otherwise, so a wrong address is never silent.
+# Desktop only: it is injected through $(CC) and deliberately NOT into $(ACC), because on Android the launcher and the
+# game each run their own runtime in one process and two MAP_FIXED_NOREPLACE mappings of the same range would collide.
+ifdef FIXED_ARENA
+override CC := $(CC) -DRT_FIXED_ARENA=$(FIXED_ARENA)
+endif
+# v1.3 (26-deepseek): -O2 for the runtime by default. Measured on the recompiled game code, -O2 emits ~9% fewer
+# host instructions than -O1 (see 26-deepseek.md); the runtime gains similarly. `make CFLAGS=...` still overrides.
+CFLAGS ?= -O2 -g -w -fwrapv -fno-strict-aliasing -Iruntime -Iruntime/khr -Isettings -Iout/physxloader
 
 # v1.2.1: rebuild by content, not only by time. Sources unpacked from an archive keep the archive's timestamps, and
 # those can be OLDER than the objects of the previous build (zip stores local time without a time zone) -> make kept
@@ -189,11 +199,13 @@ ACPP_O = $(patsubst out/msvcp80/%.c,build/android/cpp/%.o,$(CPP))
 EXE_C = $(wildcard out/exe/*.c)
 EXE_O = $(patsubst out/exe/%.c,build/exe/%.o,$(EXE_C))
 AEXE_O = $(patsubst out/exe/%.c,build/android/exe/%.o,$(EXE_C))
-EXEOPT ?= -O1
+# v1.3 (26-deepseek): -O2 by default (was -O1). Measured on out/exe/code_000.c: 88,394 -> 80,682 host
+# instructions (-8.7%) and 340,823 -> 316,724 bytes of text. -O3 was slower (320,004 bytes: more I-cache misses).
+EXEOPT ?= -O2
 build/cpp/%.o: out/msvcp80/%.c runtime/rt.h
-	mkdir -p build/cpp && $(CC) -O1 -w -fwrapv -fno-strict-aliasing -Iruntime -Iout/msvcp80 -c $< -o $@
+	mkdir -p build/cpp && $(CC) -O2 -w -fwrapv -fno-strict-aliasing -Iruntime -Iout/msvcp80 -c $< -o $@
 build/android/cpp/%.o: out/msvcp80/%.c runtime/rt.h
-	mkdir -p build/android/cpp && $(ACC) -O1 -march=armv8.2-a+rcpc -fsigned-char -fwrapv -fno-strict-aliasing -w -Iruntime -Iout/msvcp80 -c $< -o $@
+	mkdir -p build/android/cpp && $(ACC) -O2 -march=armv8.2-a+rcpc -fsigned-char -fwrapv -fno-strict-aliasing -w -Iruntime -Iout/msvcp80 -c $< -o $@
 build/exe/%.o: out/exe/%.c runtime/rt.h
 	mkdir -p build/exe && $(CC) $(EXEOPT) -w -fwrapv -fno-strict-aliasing -Iruntime -Iout/exe -c $< -o $@
 build/android/exe/%.o: out/exe/%.c runtime/rt.h

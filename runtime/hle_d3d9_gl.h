@@ -140,6 +140,9 @@ typedef struct GlCtx {
     GLsync fence; uint32_t fseq, seen[16];
     uint32_t* stale; int nstale, capstale;
     uint32_t st[S_N]; GLuint tex[24]; GLenum ttg[24]; GLuint smp[24]; uint32_t attr_on, div[16];
+    /* v1.3 (26-deepseek): the last glVertexAttribPointer state per location. A draw whose buffer, offset, stride
+     * and format did not change skips the driver call (static geometry; the ring changes the offset every draw). */
+    struct { GLuint buf; int64_t off; uint32_t stride; int size, type, norm; } vatt[16]; uint32_t vatt_ok;
 } GlCtx;
 static GlCtx* g_ctxs[16]; static int g_nctx;
 static __thread GlCtx* t_ctx;
@@ -1444,7 +1447,15 @@ static int setup_vertices(GlCtx* C, Dev* d, const Sm3* vs, const DrawCall* dc) {
         int64_t ptr = sptr[s] + e->off;
         if (ptr < 0) { static int n; if (n++ < 10) glog("%s: negative vertex offset (base vertex %d) - draw skipped\n", g_cur, dc->base); return -1; }
         s_abuf(C, sbuf[s]);
-        glVertexAttribPointer((GLuint)loc, g_vtype[e->type].n, g_vtype[e->type].t, g_vtype[e->type].norm, (GLsizei)stride, (const void*)(uintptr_t)ptr);
+        /* v1.3 (26-deepseek): re-issue the pointer only when it really changed (the GL state is per context) */
+        int vn = g_vtype[e->type].n, vnorm = g_vtype[e->type].norm; GLenum vt = g_vtype[e->type].t;
+        if (!(C->vatt_ok >> loc & 1) || C->vatt[loc].buf != sbuf[s] || C->vatt[loc].off != ptr ||
+            C->vatt[loc].stride != stride || C->vatt[loc].size != vn || C->vatt[loc].type != (int)vt || C->vatt[loc].norm != vnorm) {
+            glVertexAttribPointer((GLuint)loc, vn, vt, vnorm, (GLsizei)stride, (const void*)(uintptr_t)ptr);
+            C->vatt[loc].buf = sbuf[s]; C->vatt[loc].off = ptr; C->vatt[loc].stride = stride;
+            C->vatt[loc].size = vn; C->vatt[loc].type = (int)vt; C->vatt[loc].norm = vnorm;
+            C->vatt_ok |= 1u << loc;
+        }
         s_attr(C, loc, 1); s_div(C, loc, div);
         used |= 1u << loc;
         if (e->type == 4) bgra |= 1 << loc;
@@ -2158,7 +2169,7 @@ static void forget_name(int tex, GLuint name) {
     for (int i = 0; i < g_nctx; i++) {
         GlCtx* X = g_ctxs[i];
         if (tex) { for (int u = 0; u < 24; u++) if (X->tex[u] == name) X->tex[u] = 0xFFFFFFFFu; }
-        else { if (X->st[S_ABUF] == name) X->st[S_ABUF] = 0xEEEEEEEEu; if (X->st[S_EBUF] == name) X->st[S_EBUF] = 0xEEEEEEEEu; }
+        else { if (X->st[S_ABUF] == name) X->st[S_ABUF] = 0xEEEEEEEEu; if (X->st[S_EBUF] == name) X->st[S_EBUF] = 0xEEEEEEEEu; X->vatt_ok = 0; }
     }
 }
 static void gl_free(Obj* o) {

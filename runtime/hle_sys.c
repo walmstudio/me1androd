@@ -108,7 +108,11 @@ uint32_t hle_get_proc(uint32_t h, const char* name, uint32_t ord) {
 #define NCNT 4096
 static struct { const char* n; unsigned k; } g_cnt[NCNT]; static int g_ord[NCNT]; static int g_ncnt;
 static pthread_mutex_t g_cnt_mx = PTHREAD_MUTEX_INITIALIZER;
+/* v1.3 (26-deepseek): counting is opt-in. The atomic add ran on every HLE call (4.5M per 10 s in docs §9) and
+ * bounced one cache line between the game's threads; ME1_HLE_STATS=1 (or ME1_HB=1) brings the full report back. */
+int g_hle_stats;
 void hle_count_call(const char* name) {
+    if (!g_hle_stats) return;
     unsigned h = (unsigned)(((uintptr_t)name >> 3) * 2654435761u) & (NCNT - 1);
     for (unsigned probe = 0; probe < NCNT; probe++, h = (h + 1) & (NCNT - 1)) {
         const char* n = __atomic_load_n(&g_cnt[h].n, __ATOMIC_ACQUIRE);
@@ -131,8 +135,8 @@ int hle_count_snapshot(const char** names, unsigned* counts, int max) {   /* fir
     return n;
 }
 void hle_report(void) {
-    fprintf(stderr, "[hle] %d distinct APIs called:", g_ncnt);
-    for (int i = 0; i < g_ncnt; i++) fprintf(stderr, " %s(%u)", g_cnt[g_ord[i]].n, g_cnt[g_ord[i]].k);
+    fprintf(stderr, "[hle] %d distinct APIs called:", g_ncnt);   /* kept even without stats: the launcher greps it */
+    if (g_hle_stats) for (int i = 0; i < g_ncnt; i++) fprintf(stderr, " %s(%u)", g_cnt[g_ord[i]].n, g_cnt[g_ord[i]].k);
     fprintf(stderr, "\n");
     hle_d3d9_report();
     hle_al_report();

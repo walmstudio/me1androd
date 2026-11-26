@@ -9,7 +9,7 @@
 #include <time.h>
 #include <strings.h>
 
-uint8_t* M;
+uint8_t* g_mbase;   /* guest arena base (see rt.h: M is a macro over this, or a constant with RT_FIXED_ARENA) */
 CPU g_cpu;                      /* main thread */
 _Thread_local CPU* rt_tcpu;     /* guest threads (NULL on the main thread -> g_cpu) */
 _Thread_local RtEhFrame* rt_eh_top;
@@ -27,8 +27,25 @@ static Module* g_mods[MAX_MODULES]; static int g_nmods;
 #define STACK_SIZE 0x00300000u
 
 void rt_init(void) {
-    M = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (M == MAP_FAILED) { perror("arena"); exit(1); }
+#ifdef RT_FIXED_ARENA
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000   /* Linux 4.17+ */
+#endif
+    /* v1.3 (26-deepseek): map exactly at the compile-time base. MAP_FIXED_NOREPLACE + the address check make an
+     * occupied range a hard error instead of a silently different base (which would make the M macro lie). */
+    void* mb = mmap((void*)(uintptr_t)RT_FIXED_ARENA, 1ull << 32, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (mb == MAP_FAILED || mb != (void*)(uintptr_t)RT_FIXED_ARENA) {
+        if (mb != MAP_FAILED) munmap(mb, 1ull << 32);
+        fprintf(stderr, "[rt] cannot map the guest arena at %p (FIXED_ARENA): rebuild without FIXED_ARENA or pick a free address\n",
+                (void*)(uintptr_t)RT_FIXED_ARENA);
+        exit(1);
+    }
+    g_mbase = (uint8_t*)(uintptr_t)RT_FIXED_ARENA;
+#else
+    g_mbase = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (g_mbase == MAP_FAILED) { perror("arena"); exit(1); }
+#endif
     memset(&g_cpu, 0, sizeof g_cpu);
     g_cpu.esp = STACK_TOP - 16;
     g_cpu.fs_base = TEB_VA;

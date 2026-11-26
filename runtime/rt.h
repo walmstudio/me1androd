@@ -32,7 +32,16 @@ typedef struct { uint32_t va; GuestFn fn; uint32_t owner; } FuncEntry;   /* owne
 typedef struct { uint32_t slot; const char* dll; const char* name; } ImportEntry;
 typedef struct { const char* name; uint32_t va; } ExportEntry;
 
-extern uint8_t* M;   /* base of the 4 GiB guest arena */
+/* Guest arena base. RT_FIXED_ARENA (Makefile FIXED_ARENA=...) turns it into a compile-time constant: the compiler then
+ * stops reloading the base before every guest access and can keep guest registers in host registers. g_mbase stays
+ * defined in that mode so a translation unit built without the define (e.g. an out-of-tree JNI file) still links and
+ * sees the same arena. */
+extern uint8_t* g_mbase;
+#ifdef RT_FIXED_ARENA
+#define M ((uint8_t*)(uintptr_t)RT_FIXED_ARENA)
+#else
+#define M g_mbase
+#endif
 
 static inline uint8_t  rd8 (uint32_t a) { return M[a]; }
 static inline uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, M + a, 2); return v; }
@@ -50,12 +59,24 @@ static inline void wr64(uint32_t a, uint64_t v) { memcpy(M + a, &v, 8); }
  * MOVs (free); on ARM64 they become LDAR/STLR. They also stop the C compiler from hoisting loads out of spin loops.
  * -DRT_NO_TSO: plain accesses everywhere (faster, only safe for single-threaded code). */
 #ifndef RT_NO_TSO
+#if defined(__x86_64__) || defined(__i386__)
+/* v1.3 (26-deepseek): x86 is TSO in hardware, so acquire/release are compiler barriers with no instruction. memcpy
+ * keeps unaligned guest accesses well-defined; the two-sided fence gives the ordering the atomics gave, without the
+ * alignment branch the atomic builtin forced (that branch cost ~6% of host instructions in out/exe). */
+#define RT_ORD_LD(N, T) static inline T rdo##N(uint32_t a) { \
+    __atomic_thread_fence(__ATOMIC_ACQUIRE); T v; memcpy(&v, M + a, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; }
+#define RT_ORD_ST(N, T) static inline void wro##N(uint32_t a, T v) { \
+    __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(M + a, &v, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_RELEASE); }
+#else
 #define RT_ORD_LD(N, T) static inline T rdo##N(uint32_t a) { \
     if (sizeof(T) == 1 || !(a & (sizeof(T) - 1))) return __atomic_load_n((T*)(M + a), __ATOMIC_ACQUIRE); \
     T v; memcpy(&v, M + a, sizeof(T)); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; }
 #define RT_ORD_ST(N, T) static inline void wro##N(uint32_t a, T v) { \
     if (sizeof(T) == 1 || !(a & (sizeof(T) - 1))) { __atomic_store_n((T*)(M + a), v, __ATOMIC_RELEASE); return; } \
     __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(M + a, &v, sizeof(T)); }
+#endif
 RT_ORD_LD(8, uint8_t) RT_ORD_LD(16, uint16_t) RT_ORD_LD(32, uint32_t)
 RT_ORD_ST(8, uint8_t) RT_ORD_ST(16, uint16_t) RT_ORD_ST(32, uint32_t)
 #else

@@ -42,6 +42,7 @@ const char* hle_mod_dir(void);
 void hle_fs_mod_key(const char* sec, const char* key, const char* val, char how);   /* ini directive -> BIOEngine.ini in memory */
 void hle_fs_mod_keys_clear(void);
 unsigned hle_fs_mod_key_count(void);
+extern int g_hle_stats;   /* ME1_HLE_STATS=1: count HLE calls for the exit report (off: no atomic add per call) */
 void hle_count_call(const char* name);
 void hle_report(void);
 void hle_register_module(Module* m, const char* path);

@@ -643,6 +643,8 @@ static void echo_log(FHandle* f, const uint8_t* p, uint32_t n) {
     if (k && !f->logbol) { line[k] = 0; fprintf(stderr, "%s\n", line); f->logbol = 1; }   /* partial line: printed, continues on a new [log] line */
 }
 static FHandle g_fh[FH_MAX];
+/* g_fio_mx: protects open FHandle contents (pos/mem/fd/used) between ReadFile (HLE_NOLOCK, no global lock) and Seek/Size/Close (global lock + this one). Order: g_hle_mx -> g_fio_mx. */
+static pthread_mutex_t g_fio_mx = PTHREAD_MUTEX_INITIALIZER;
 static FHandle* fh_get(uint32_t h) {
     if (h < FH_BASE || (h - FH_BASE) % 4) return NULL;
     uint32_t k = (h - FH_BASE) / 4;
@@ -715,7 +717,9 @@ static uint32_t timed_create(CPU* c, const char* path, uint32_t access, uint32_t
 static void k_CreateFileW(CPU* c) { char p[1100]; RET(timed_create(c, gw_utf8(ARG(0), p, sizeof p), ARG(1), ARG(4), ARG(5), "CreateFileW")); }
 static void k_CreateFileA(CPU* c) { char p[1100]; RET(timed_create(c, ga_utf8(ARG(0), p, sizeof p), ARG(1), ARG(4), ARG(5), "CreateFileA")); }
 
-static void k_ReadFile(CPU* c) {
+static void k_ReadFile_(CPU* c);
+static void k_ReadFile(CPU* c) { pthread_mutex_lock(&g_fio_mx); k_ReadFile_(c); pthread_mutex_unlock(&g_fio_mx); }
+static void k_ReadFile_(CPU* c) {
     uint32_t h = ARG(0), buf = ARG(1), n = ARG(2), pread_ = ARG(3);
     if (h == 0x10Au) { if (pread_) wr32(pread_, 0); RET(1); return; }
     FHandle* f = fh_get(h);
@@ -758,7 +762,9 @@ static int seek_to(CPU* c, FHandle* f, int64_t off, uint32_t method, int64_t* np
     if (f->mem) f->pos = p; else if (lseek(f->fd, p, SEEK_SET) < 0) { SETERR(win_err(errno, 1)); return 0; }
     *np = p; return 1;
 }
-static void k_SetFilePointer(CPU* c) {
+static void k_SetFilePointer_(CPU* c);
+static void k_SetFilePointer(CPU* c) { pthread_mutex_lock(&g_fio_mx); k_SetFilePointer_(c); pthread_mutex_unlock(&g_fio_mx); }
+static void k_SetFilePointer_(CPU* c) {
     FHandle* f = fh_get(ARG(0)); uint32_t phi = ARG(2);
     if (!f) { SETERR(E_INVALID_HANDLE); RET(0xFFFFFFFFu); return; }
     int64_t off = phi ? (int64_t)(((uint64_t)rd32(phi) << 32) | ARG(1)) : (int64_t)(int32_t)ARG(1), np;
@@ -766,19 +772,25 @@ static void k_SetFilePointer(CPU* c) {
     if (phi) wr32(phi, (uint32_t)((uint64_t)np >> 32));
     SETERR(0); RET((uint32_t)np);
 }
-static void k_SetFilePointerEx(CPU* c) {   /* (h, LARGE_INTEGER dist [2 slots], PLARGE_INTEGER newpos, method) */
+static void k_SetFilePointerEx_(CPU* c);
+static void k_SetFilePointerEx(CPU* c) { pthread_mutex_lock(&g_fio_mx); k_SetFilePointerEx_(c); pthread_mutex_unlock(&g_fio_mx); }
+static void k_SetFilePointerEx_(CPU* c) {   /* (h, LARGE_INTEGER dist [2 slots], PLARGE_INTEGER newpos, method) */
     FHandle* f = fh_get(ARG(0)); int64_t np;
     if (!f) { SETERR(E_INVALID_HANDLE); RET(0); return; }
     if (!seek_to(c, f, (int64_t)(((uint64_t)ARG(2) << 32) | ARG(1)), ARG(4), &np)) { RET(0); return; }
     if (ARG(3)) wr64(ARG(3), (uint64_t)np);
     RET(1);
 }
-static void k_GetFileSize(CPU* c) {
+static void k_GetFileSize_(CPU* c);
+static void k_GetFileSize(CPU* c) { pthread_mutex_lock(&g_fio_mx); k_GetFileSize_(c); pthread_mutex_unlock(&g_fio_mx); }
+static void k_GetFileSize_(CPU* c) {
     FHandle* f = fh_get(ARG(0)); if (!f) { SETERR(E_INVALID_HANDLE); RET(0xFFFFFFFFu); return; }
     uint64_t s = fh_size(f); if (ARG(1)) wr32(ARG(1), (uint32_t)(s >> 32));
     SETERR(0); RET((uint32_t)s);
 }
-static void k_GetFileSizeEx(CPU* c) {
+static void k_GetFileSizeEx_(CPU* c);
+static void k_GetFileSizeEx(CPU* c) { pthread_mutex_lock(&g_fio_mx); k_GetFileSizeEx_(c); pthread_mutex_unlock(&g_fio_mx); }
+static void k_GetFileSizeEx_(CPU* c) {
     FHandle* f = fh_get(ARG(0)); if (!f) { SETERR(E_INVALID_HANDLE); RET(0); return; }
     wr64(ARG(1), fh_size(f)); RET(1);
 }
@@ -816,7 +828,9 @@ static void k_GetFileInformationByHandle(CPU* c) {
     wr32(p + 40, (uint32_t)st.st_nlink); wr32(p + 44, (uint32_t)((uint64_t)st.st_ino >> 32)); wr32(p + 48, (uint32_t)st.st_ino);
     RET(1);
 }
-static void k_CloseHandle(CPU* c) {
+static void k_CloseHandle_(CPU* c);
+static void k_CloseHandle(CPU* c) { pthread_mutex_lock(&g_fio_mx); k_CloseHandle_(c); pthread_mutex_unlock(&g_fio_mx); }
+static void k_CloseHandle_(CPU* c) {
     if (hle_kobj_close(ARG(0))) { RET(1); return; }   /* events, mutexes, semaphores, threads (hle_thread.c) */
     FHandle* f = fh_get(ARG(0));
     if (f) { if (f->isbik) __atomic_sub_fetch(&g_fs_bik, 1, __ATOMIC_RELAXED);
@@ -1340,7 +1354,8 @@ static void s_ShellExecuteA(CPU* c) { s_ShellExecute_(c, 0); }
 
 const HleDef hle_fs_defs[] = {
 #define K(n, a, f) { "kernel32.dll", n, a, f },
-    K("CreateFileW", 7, k_CreateFileW) K("CreateFileA", 7, k_CreateFileA) K("ReadFile", 5, k_ReadFile) K("WriteFile", 5, k_WriteFile)
+#define KN(n, a, f) { "kernel32.dll", n, a, f, HLE_NOLOCK },
+    K("CreateFileW", 7, k_CreateFileW) K("CreateFileA", 7, k_CreateFileA) KN("ReadFile", 5, k_ReadFile) K("WriteFile", 5, k_WriteFile)
     K("SetFilePointer", 4, k_SetFilePointer) K("SetFilePointerEx", 5, k_SetFilePointerEx)
     K("GetFileSize", 2, k_GetFileSize) K("GetFileSizeEx", 2, k_GetFileSizeEx) K("SetEndOfFile", 1, k_SetEndOfFile)
     K("FlushFileBuffers", 1, k_FlushFileBuffers) K("GetFileTime", 4, k_GetFileTime) K("SetFileTime", 4, k_SetFileTime)

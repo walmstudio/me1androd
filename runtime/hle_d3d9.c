@@ -1379,6 +1379,7 @@ static uint32_t present(Obj* bb) {
         g_d3dlost = 0;
     }
     hle_cpu_place(1);   /* the render thread (no-op after the first frame of a thread) */
+    static uint64_t last_log = 0; if (g_st.frames % 60 == 0 && g_st.frames != last_log) { fprintf(stderr, "[debug] Present called, frame %llu\n", (unsigned long long)g_st.frames); last_log = g_st.frames; }
     if (g_gl == 1 && q_on()) {   /* v1.2.1: recorded; mode 1 replays the frame now, mode 2 lets the replay be one frame behind */
         CObj* r = cmd_begin(sizeof *r);
         if (r) {
@@ -1672,7 +1673,10 @@ static uint32_t cget(const void* src, uint32_t cap, uint32_t esz, uint32_t start
     memcpy(M + p, (const uint8_t*)src + (size_t)start * esz, (size_t)n * esz); return OK_;
 }
 #define CONSTS(sfx, arr, cap, esz, v, bits) \
-    static uint32_t m_Set##sfx(CPU* c) { Dev* d = DEVOF(SELF); if (!d) return ERR_INVALIDCALL; d->cver[v]++; \
+    static uint32_t m_Set##sfx(CPU* c) { Dev* d = DEVOF(SELF); if (!d) return ERR_INVALIDCALL; \
+        { uint32_t st_ = A(1), p_ = A(2), n_ = A(3);   /* 26-abacus: identical constants -> no version bump, no dirty bits */ \
+          if (p_ && st_ <= cap && n_ <= cap - st_ && !memcmp((const uint8_t*)d->arr + (size_t)st_ * (esz), M + p_, (size_t)n_ * (esz))) return OK_; } \
+        d->cver[v]++; \
         uint32_t r = cset(d->arr, cap, esz, A(1), A(2), A(3)); if (!r) cmark(bits, A(1), A(3)); return r; } \
     static uint32_t m_Get##sfx(CPU* c) { Dev* d = DEVOF(SELF); return d ? cget(d->arr, cap, esz, A(1), A(2), A(3)) : ERR_INVALIDCALL; }
 CONSTS(VertexShaderConstantF, vsf, 256, 16, 0, d->vfd) CONSTS(VertexShaderConstantI, vsi, 16, 16, 0, NULL) CONSTS(VertexShaderConstantB, vsb, 16, 4, 0, NULL)

@@ -352,6 +352,9 @@ void hle_init(void) {
     static int done; if (done) return; done = 1;
     pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&g_hle_mx, &a); pthread_mutexattr_destroy(&a);
+    { const char* e = getenv("ME1_HLE_STATS");
+      const char* hb = getenv("ME1_HB");
+      g_hle_stats = (e && *e && *e != '0') || (hb && *hb && *hb != '0'); }
     hle_thread_init();
 }
 /* an exception transfer unwound past HLE calls that held the big lock (guest callback threw): release them */

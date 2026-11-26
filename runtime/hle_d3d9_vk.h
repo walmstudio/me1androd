@@ -2136,6 +2136,15 @@ static int vsurf_make(void) {
     }
     return 0;
 }
+/* ME1_VSYNC=0: IMMEDIATE (else MAILBOX) when the driver offers it; the default stays FIFO (like DXVK with presentInterval 0) */
+static VkPresentModeKHR vswap_pick_mode(void) {
+    const char* e = getenv("ME1_VSYNC");
+    if (!e || !*e || atoi(e) != 0) return VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR pm[8]; uint32_t n = 8; int imm = 0, mb = 0;
+    if (vkGetPhysicalDeviceSurfacePresentModesKHR(VP, VW.surf, &n, pm) < 0) return VK_PRESENT_MODE_FIFO_KHR;
+    for (uint32_t i = 0; i < n; i++) { imm |= pm[i] == VK_PRESENT_MODE_IMMEDIATE_KHR; mb |= pm[i] == VK_PRESENT_MODE_MAILBOX_KHR; }
+    return imm ? VK_PRESENT_MODE_IMMEDIATE_KHR : mb ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
+}
 /* (re)create the swap chain of the current window: FIFO, letterboxed blits into it (TRANSFER_DST), identity transform */
 static int vswap_make(void) {
     VW.recreate = 0;
@@ -2183,7 +2192,7 @@ static int vswap_make(void) {
     ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR; ci.surface = VW.surf; ci.minImageCount = n; ci.imageFormat = fm[pick].format;
     ci.imageColorSpace = fm[pick].colorSpace; ci.imageExtent = ext; ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = tr; ci.compositeAlpha = ca; ci.presentMode = VK_PRESENT_MODE_FIFO_KHR; ci.clipped = VK_TRUE; ci.oldSwapchain = VW.sc;
+    ci.preTransform = tr; ci.compositeAlpha = ca; ci.presentMode = vswap_pick_mode(); ci.clipped = VK_TRUE; ci.oldSwapchain = VW.sc;
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     VkResult r = vkCreateSwapchainKHR(VD, &ci, NULL, &sc);
     vswap_drop(0);   /* the old one (retired by oldSwapchain) */
